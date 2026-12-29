@@ -265,7 +265,7 @@ function formatNotification(msg: MessageRecord, draft?: string | null): string {
   const message = escapeHtml(msg.message || "");
 
   let text =
-    `<b><u>📬 NEW MESSAGE</u></b>\n` +
+    `<b><u>NEW MESSAGE</u></b>\n` +
     `<b>${name}</b> · ${email}\n\n` +
     `<blockquote>${message}</blockquote>\n\n` +
     `<i>Received ${timestamp}</i>`;
@@ -273,7 +273,7 @@ function formatNotification(msg: MessageRecord, draft?: string | null): string {
   if (draft) {
     const shortId = (msg.id ?? "").replace(/-/g, "");
     text +=
-      `\n\n<b><u>✍️ AI DRAFT</u></b>\n` +
+      `\n\n<b><u>AI DRAFT</u></b>\n` +
       `<blockquote>${escapeHtml(draft)}</blockquote>\n\n` +
       `/approve_${shortId}: send this reply\n` +
       `/edit_${shortId} your version: send custom reply`;

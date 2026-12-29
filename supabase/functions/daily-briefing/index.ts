@@ -11,8 +11,10 @@ import {
   ArticleWithId,
 } from "./lib/db.ts";
 import { digestCategory, CategoryDigest } from "./lib/groq.ts";
-import { sendTelegram, sendPhoto, escapeHtml } from "./lib/telegram.ts";
-import { renderCard, CardSpec } from "./lib/card.ts";
+import { sendTelegram, escapeHtml } from "./lib/telegram.ts";
+
+const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
+const SUPABASE_SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 
 function taipeiDate(): string {
   return new Intl.DateTimeFormat("en-CA", {
@@ -64,17 +66,14 @@ async function gatherArticles(briefingDate: string): Promise<ArticleRow[]> {
           const textBlob = `${it.title} ${it.description}`;
           const isTwPh = isTaiwanPhilippinesNews(feed.category, textBlob);
 
-          // For tw-news feeds (currently only Taipei Times), drop items that
-          // don't mention any Taiwan-anchor term. Taipei Times' main feed
-          // mixes in international wire (Fed Reserve, Iran/NK) and soft
-          // features (cosplay) that don't belong in a Taipei-reader briefing.
-          // Articles re-routed to tw-ph by the previous check are kept:
-          // those are cross-coverage and intentionally cross-categorical.
           if (
             feed.category === "tw-news" &&
             !isTwPh &&
             !isTaiwanAnchored(textBlob)
           ) {
+            continue;
+          }
+          if (feed.category === "ph-news" && !isTwPh && /\/world\//i.test(it.url)) {
             continue;
           }
 
@@ -132,7 +131,6 @@ function jaccard(a: Set<string>, b: Set<string>): number {
   return inter / (a.size + b.size - inter);
 }
 
-// Cosine similarity for two same-length numeric vectors.
 function cosine(a: number[], b: number[]): number {
   if (a.length !== b.length || a.length === 0) return 0;
   let dot = 0, na = 0, nb = 0;
@@ -145,23 +143,12 @@ function cosine(a: number[], b: number[]): number {
   return dot / (Math.sqrt(na) * Math.sqrt(nb));
 }
 
-// Clustering: group articles about the same event across sources. The
-// briefing then picks top clusters by SIZE (most-covered story), not top
-// articles by recency, which surfaces what everyone is actually talking about.
-//
-// Threshold tuned looser than dedupe (0.85): catches genuine same-event
-// coverage with different angles, not just verbatim syndication. Members
-// of a cluster are passed to the LLM as additional_coverage so the prompt
-// can synthesize across outlets.
-//
-// Fallback to Jaccard for articles missing embeddings (Voyage outage or
-// not-yet-processed), so the briefing never breaks on embedding state.
 const CLUSTER_COSINE_THRESHOLD = 0.80;
 const CLUSTER_JACCARD_THRESHOLD = 0.4;
 
 interface Cluster {
-  rep: ArticleWithId;             // representative (most-recent member)
-  members: ArticleWithId[];       // all members including rep
+  rep: ArticleWithId;
+  members: ArticleWithId[];
 }
 
 function clusterArticles(articles: ArticleWithId[]): Cluster[] {
@@ -178,8 +165,7 @@ function clusterArticles(articles: ArticleWithId[]): Cluster[] {
         article.embedding && rep.embedding
           ? cosine(article.embedding, rep.embedding)
           : -1;
-      const usedCosine = cosScore >= 0;
-      const matches = usedCosine
+      const matches = cosScore >= 0
         ? cosScore >= CLUSTER_COSINE_THRESHOLD
         : jaccard(itemTokens, repTokens.get(rep)!) >= CLUSTER_JACCARD_THRESHOLD;
 
@@ -196,9 +182,6 @@ function clusterArticles(articles: ArticleWithId[]): Cluster[] {
     }
   }
 
-  // Sort: bigger clusters first (most-covered = most important by social
-  // signal). Tiebreak by representative's recency, then by description
-  // length (richer detail = better headline).
   clusters.sort((a, b) => {
     if (b.members.length !== a.members.length) {
       return b.members.length - a.members.length;
@@ -218,9 +201,6 @@ function pickTopClusters(
   n: number
 ): Cluster[] {
   let inCategory = rows.filter((r) => r.category === category);
-  // Apply the Taiwan-anchor filter retroactively so already-stored DB rows
-  // that predate the gather-time filter (e.g., Fed Reserve / cosplay stories
-  // ingested before this fix) also get dropped from today's briefing.
   if (category === "tw-news") {
     inCategory = inCategory.filter((r) =>
       isTaiwanAnchored(`${r.title} ${r.description || ""}`)
@@ -229,103 +209,46 @@ function pickTopClusters(
   return clusterArticles(inCategory).slice(0, n);
 }
 
-// Labels are 3-5 word phrases, but when Groq is down they fall back to the raw
-// headline, which the articles table stores at up to 500 chars.
 function labelFor(it: ArticleWithId, label: string | undefined): string {
   const raw = (label && label.trim()) || it.title;
-  return raw.length > 70 ? `${raw.slice(0, 69).trimEnd()}…` : raw;
-}
-
-// The caption travels with the image when the card is forwarded, so it carries
-// the sources rather than leaving a shared photo unattributed.
-function sourceCaption(emoji: string, label: string, items: ArticleWithId[], labels: string[]): string {
-  const links = items
-    .map((it, i) => `▸ <a href="${escapeHtml(it.url)}">${escapeHtml(labelFor(it, labels[i]))}</a>`)
-    .join("\n");
-  return `<b>${emoji} ${escapeHtml(label)}</b> · <i>${escapeHtml(taipeiDateLong())}</i>\n${links}`;
+  return raw.length > 70 ? `${raw.slice(0, 67).trimEnd()}...` : raw;
 }
 
 function formatWeather(w: Weather | null): string {
-  if (!w) return "🌤 Weather unavailable";
-  const wxEmoji =
-    w.precip_prob >= 70 ? "🌧" : w.precip_prob >= 40 ? "🌦" : w.code >= 1 && w.code <= 3 ? "⛅" : "☀️";
-  const rainEmoji = w.precip_prob >= 40 ? "☔" : "💧";
+  if (!w) return "<b>Taipei:</b> Weather unavailable";
   const tail = w.precip_prob >= 60 ? " · bring an umbrella" : "";
-  return [
-    `${wxEmoji} <b>${escapeHtml(w.summary)}</b> · ${Math.round(w.temp_min)}–${Math.round(w.temp_max)}°C`,
-    `${rainEmoji} ${escapeHtml(w.rain_window)}${tail}`,
-  ].join("\n");
+  return `<b>Taipei:</b> ${escapeHtml(w.summary)}, ${Math.round(w.temp_min)}-${Math.round(w.temp_max)}°C · ${escapeHtml(w.rain_window)}${tail}`;
 }
 
-// A text card is a plain message; a photo card is a rendered PNG whose caption
-// carries the source links. `fallback` is the text form, used both to store
-// message_text and to survive a rendering failure.
-type Card =
-  | { kind: "text"; text: string }
-  | { kind: "photo"; spec: CardSpec; caption: string; fallback: string };
-
-/**
- * `label` is the Telegram-facing name and may contain any character; `cardTitle`
- * is what gets drawn into the image and must stay within the font's coverage.
- * `digest` is the raw digest: cross-outlet counts come from `clusters` and are
- * drawn as chips, rather than being baked into the label text as "✦2", which no
- * Latin font subset can render.
- */
-function sectionCard(
-  emoji: string,
-  label: string,
-  cardTitle: string,
-  accent: string,
+function formatSection(
+  title: string,
   digest: CategoryDigest,
   clusters: Cluster[]
-): Card {
-  const header = `<b><u>${emoji} ${escapeHtml(label.toUpperCase())}</u></b>`;
-  const items = clusters.map((c) => c.rep);
-  if (items.length === 0) return { kind: "text", text: `${header}\n<i>nothing today</i>` };
+): string {
+  const header = `<b><u>${escapeHtml(title.toUpperCase())}</u></b>`;
+  if (clusters.length === 0) return `${header}\n<i>Nothing new today</i>`;
 
-  // Telegram text keeps the ✦ badges: they render fine outside the image.
-  const badged = withClusterBadges(digest, clusters);
-  const sources = [...new Set(items.map((it) => it.source))].join(", ");
-
-  const fallbackParts = [header];
-  if (digest.summary) fallbackParts.push(`<blockquote>${escapeHtml(digest.summary)}</blockquote>`);
-  fallbackParts.push(
-    items.map((it, i) => `▸ <a href="${escapeHtml(it.url)}">${escapeHtml(labelFor(it, badged.labels[i]))}</a>`).join("\n")
-  );
-
-  return {
-    kind: "photo",
-    spec: {
-      eyebrow: "Good Morning Taipei",
-      title: cardTitle,
-      date: taipeiDateLong(),
-      summary: digest.summary,
-      items: items.map((it, i) => ({
-        text: labelFor(it, digest.labels[i]),
-        badge: clusters[i].members.length,
-      })),
-      accent,
-      footer: `${items.length} ${items.length === 1 ? "story" : "stories"} · ${sources}`,
-    },
-    caption: sourceCaption(emoji, label, items, badged.labels),
-    fallback: fallbackParts.join("\n"),
-  };
+  const parts = [header];
+  if (digest.summary) {
+    parts.push(`<blockquote>${escapeHtml(digest.summary)}</blockquote>`);
+  }
+  const links = clusters
+    .map((c, i) => {
+      const it = c.rep;
+      const text = escapeHtml(labelFor(it, digest.labels[i]));
+      const multi = c.members.length >= 2 ? ` <i>(${c.members.length} sources)</i>` : "";
+      return `- <a href="${escapeHtml(it.url)}">${text}</a>${multi}`;
+    })
+    .join("\n");
+  parts.push(links);
+  return parts.join("\n");
 }
 
-// Below this, the TW↔PH section is hidden entirely (header + lonely bullet
-// looks broken). Counted in distinct clusters, not articles: five articles
-// of the same Marcos-OFW story would cluster to 1 and still be sparse.
 const TW_PH_MIN_CLUSTERS = 2;
+const TOP_CLUSTERS_PER_SECTION = 4;
 
-// One accent per section, the only thing that varies between cards.
-const ACCENT_TW = "#DC2626";
-const ACCENT_PH = "#1D4ED8";
-const ACCENT_TWPH = "#059669";
-
-// Convert a Cluster into the shape digestCategory expects, attaching other
-// outlets' descriptions as additional_coverage so the LLM can synthesize.
 function clusterForDigest(c: Cluster) {
-  const others = c.members.slice(1); // drop the rep itself
+  const others = c.members.slice(1);
   return {
     title: c.rep.title,
     description: c.rep.description,
@@ -336,29 +259,13 @@ function clusterForDigest(c: Cluster) {
   };
 }
 
-// Append a "✦N" badge to labels for multi-outlet clusters so the reader can
-// see clustering working at a glance. Singletons (size 1) get no badge.
-function withClusterBadges(
-  digest: CategoryDigest,
-  clusters: Cluster[]
-): CategoryDigest {
-  return {
-    summary: digest.summary,
-    labels: digest.labels.map((label, i) => {
-      const c = clusters[i];
-      if (!c || c.members.length < 2) return label;
-      return `${label} ✦${c.members.length}`;
-    }),
-  };
-}
-
 async function composeDigest(
   weather: Weather | null,
   rows: ArticleWithId[]
-): Promise<Card[]> {
-  const twClusters = pickTopClusters(rows, "tw-news", 5);
-  const phClusters = pickTopClusters(rows, "ph-news", 5);
-  const twPhClusters = pickTopClusters(rows, "tw-ph", 5);
+): Promise<string> {
+  const twClusters = pickTopClusters(rows, "tw-news", TOP_CLUSTERS_PER_SECTION);
+  const phClusters = pickTopClusters(rows, "ph-news", TOP_CLUSTERS_PER_SECTION);
+  const twPhClusters = pickTopClusters(rows, "tw-ph", TOP_CLUSTERS_PER_SECTION);
 
   const showTwPh = twPhClusters.length >= TW_PH_MIN_CLUSTERS;
 
@@ -373,71 +280,50 @@ async function composeDigest(
       : Promise.resolve<CategoryDigest>({ summary: null, labels: [] }),
   ]);
 
-  const cards: Card[] = [
-    {
-      kind: "text",
-      text: [
-        `☀️ <b>Good Morning Taipei</b>`,
-        `<i>${escapeHtml(taipeiDateLong())}</i>`,
-        ``,
-        formatWeather(weather),
-      ].join("\n"),
-    },
-    sectionCard("🇹🇼", "Taiwan", "Taiwan", ACCENT_TW, twDigest, twClusters),
-    sectionCard("🇵🇭", "Philippines", "Philippines", ACCENT_PH, phDigest, phClusters),
+  const sections: string[] = [
+    [
+      `<b>Morning Briefing</b> · <i>${escapeHtml(taipeiDateLong())}</i>`,
+      formatWeather(weather),
+    ].join("\n"),
+    formatSection("Taiwan", twDigest, twClusters),
+    formatSection("Philippines", phDigest, phClusters),
   ];
+
   if (showTwPh) {
-    cards.push(
-      sectionCard(
-        "🤝",
-        "Taiwan ↔ Philippines",
-        // No arrow glyph in the drawn title: U+2194 is outside the font subsets.
-        "Taiwan & Philippines",
-        ACCENT_TWPH,
-        twPhDigest,
-        twPhClusters
-      )
-    );
+    sections.push(formatSection("Taiwan & Philippines", twPhDigest, twPhClusters));
   }
-  return cards;
+
+  return sections.join("\n\n");
 }
 
-// One-line repo hygiene nag, appended only when repos fail the
-// documentation standard (data from the nightly Update Repo Health action)
-async function repoHygieneLine(): Promise<string | null> {
-  try {
-    const res = await fetch("https://civarry.github.io/repo_health.json");
-    if (!res.ok) return null;
-    const h = (await res.json()) as {
-      total: number;
-      passing: number;
-      repos: { name: string; missing: string[] }[];
-    };
-    const failing = h.repos.filter((r) => r.missing.length > 0);
-    if (failing.length === 0) return null;
-    const names = failing.slice(0, 5).map((r) => r.name).join(", ");
-    const more = failing.length > 5 ? ` +${failing.length - 5} more` : "";
-    return (
-      `🧹 <b>Repo hygiene</b>: ${h.passing}/${h.total} documented. ` +
-      `Needs attention: ${escapeHtml(names)}${more} · /audit for details`
-    );
-  } catch {
-    return null;
-  }
-}
-
-// A briefing assembled around a failure should say so, in the place the reader
-// actually looks, rather than only in a workflow log. Goes on the first card,
-// which is the one that arrives with the notification.
-function footerFor(message: string, degraded: string[]): string {
+function appendDegradedNote(message: string, degraded: string[]): string {
   if (degraded.length === 0) return message;
-  // Step names only, capped: the reader needs to know the briefing may be
-  // incomplete, not to read a stack of error strings. Full detail goes to the
-  // .degraded field in the response, which the workflow logs.
   const steps = degraded.map((d) => d.split(":")[0]);
   const shown = escapeHtml(steps.slice(0, 3).join(", "));
   const more = steps.length > 3 ? ` +${steps.length - 3} more` : "";
-  return `${message}\n\n<i>⚠️ assembled with degraded data: ${shown}${more}</i>`;
+  return `${message}\n\n<i>Note: assembled with degraded data (${shown}${more})</i>`;
+}
+
+// Sequentially embed freshly upserted articles right before reading them back
+// so semantic clustering has vectors on the same run without a separate
+// 30-minute cron competing for row locks.
+async function embedFreshArticles(): Promise<void> {
+  const res = await fetch(`${SUPABASE_URL}/functions/v1/embed-articles`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${SUPABASE_SERVICE_KEY}`,
+      "Content-Type": "application/json",
+    },
+    body: "{}",
+    signal: AbortSignal.timeout(20000),
+  });
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status}`);
+  }
+  const body = await res.json().catch(() => ({}));
+  if (body?.error) {
+    throw new Error(String(body.error));
+  }
 }
 
 Deno.serve(async (req) => {
@@ -446,18 +332,18 @@ Deno.serve(async (req) => {
   let body: { force?: boolean } = {};
   try { body = await req.json(); } catch { /* empty body is fine */ }
 
-  // Every step that is not "compose and send" is best-effort. A transient
-  // Supabase blip used to abort the whole run and replace the briefing with an
-  // error message; the briefing is the product, so anything that can be
-  // survived is survived and recorded here instead.
+  // Only trusted callers carrying the service-role bearer (such as /brief or
+  // manual workflow_dispatch) may bypass same-day deduplication.
+  const isAuthorized =
+    req.headers.get("authorization") === `Bearer ${SUPABASE_SERVICE_KEY}`;
+  const force = Boolean(body.force && isAuthorized);
+
   const degraded: string[] = [];
   const note = (step: string, err: unknown) =>
     degraded.push(`${step}: ${err instanceof Error ? err.message : String(err)}`);
 
   try {
-    if (!body.force) {
-      // A dedup check that cannot be completed is not a reason to skip: the
-      // worst case is a duplicate briefing, which beats a silent miss.
+    if (!force) {
       let existing: { sent_at: string | null } | null = null;
       try {
         existing = await getBriefingForDate(briefingDate);
@@ -470,7 +356,6 @@ Deno.serve(async (req) => {
             skipped: true,
             briefing_date: briefingDate,
             already_sent_at: existing.sent_at,
-            hint: "pass {\"force\":true} to override",
           }),
           { status: 200, headers: { "Content-Type": "application/json" } }
         );
@@ -478,7 +363,6 @@ Deno.serve(async (req) => {
     }
 
     const [weather, rawArticles] = await Promise.all([
-      // formatWeather already renders a null weather as "unavailable".
       getTaipeiWeather().catch((err) => {
         note("weather", err);
         return null;
@@ -493,16 +377,13 @@ Deno.serve(async (req) => {
       } catch (err) {
         note("article upsert", err);
       }
+      try {
+        await embedFreshArticles();
+      } catch (err) {
+        note("article embed", err);
+      }
     }
 
-    // Embedding freshly upserted rows happens on the independent embed-articles
-    // cron, not triggered from here, so clustering falls through to Jaccard for
-    // articles too new to have vectors yet, and the /30-min cron catches up.
-    //
-    // The stored rows are preferred because they carry ids, embeddings and
-    // cluster ids, so clustering can use vectors rather than Jaccard alone.
-    // When the read fails, today's freshly gathered feed items stand in: a
-    // database outage should cost briefing quality, not the briefing.
     let articles: ArticleWithId[] = [];
     try {
       articles = await fetchTodaysArticles(briefingDate);
@@ -518,56 +399,19 @@ Deno.serve(async (req) => {
       throw new Error("no articles available from either the database or the feeds");
     }
 
-    const cards = await composeDigest(weather, articles);
-    if (cards[0].kind === "text") {
-      cards[0].text = footerFor(cards[0].text, degraded);
-    }
+    const message = appendDegradedNote(
+      await composeDigest(weather, articles),
+      degraded
+    );
 
-    // Sent in order, and only the first buzzes the phone: a four-card stack
-    // that fires four notifications is worse than the wall of text it replaced.
-    let sent = true;
-    for (const [i, card] of cards.entries()) {
-      const silent = i > 0;
-      let ok: boolean;
+    const sent = await sendTelegram(message);
 
-      if (card.kind === "text") {
-        ok = await sendTelegram(card.text, silent);
-      } else {
-        try {
-          ok = await sendPhoto(await renderCard(card.spec), card.caption, silent);
-        } catch (err) {
-          // Rendering pulls fonts and a wasm binary over the network. If any of
-          // that fails the section still goes out, as text.
-          note(`card render (${card.spec.title})`, err);
-          ok = await sendTelegram(card.fallback, silent);
-        }
+    if (sent) {
+      try {
+        await saveBriefing(briefingDate, weather, message);
+      } catch (err) {
+        note("briefing save", err);
       }
-      if (!ok) sent = false;
-    }
-
-    // Stored joined, since the briefings table holds one message_text per day
-    // and it backs both the dedup check and the /brief history.
-    const message = cards
-      .map((c) => (c.kind === "text" ? c.text : c.fallback))
-      .join("\n\n");
-
-    // After the send, deliberately: failing to record a briefing that did go
-    // out is a bookkeeping problem, and previously it raised a "Briefing
-    // error" alert for a briefing the reader had already received.
-    try {
-      await saveBriefing(briefingDate, weather, message);
-    } catch (err) {
-      note("briefing save", err);
-    }
-
-    // Sent as its own message rather than appended to the news digest:
-    // an unrelated repo-maintenance nag doesn't belong in the same bubble
-    // as the morning weather/news briefing.
-    try {
-      const hygiene = await repoHygieneLine();
-      if (hygiene) await sendTelegram(hygiene);
-    } catch (err) {
-      note("repo hygiene", err);
     }
 
     return new Response(
@@ -581,7 +425,7 @@ Deno.serve(async (req) => {
     );
   } catch (err) {
     const errorMsg = err instanceof Error ? err.message : String(err);
-    await sendTelegram(`<b>Briefing error:</b>\n${escapeHtml(errorMsg)}`);
+    console.error("daily-briefing fatal:", errorMsg);
     return new Response(JSON.stringify({ error: errorMsg }), {
       status: 200,
       headers: { "Content-Type": "application/json" },

@@ -663,7 +663,7 @@ async function handleDarkmode(args: string): Promise<string | null> {
 
 async function handleBrief(): Promise<string | null> {
   console.log("[brief] handler entered");
-  const greeted = await sendTelegram("⏳ Generating briefing…");
+  const greeted = await sendTelegram("Generating briefing...");
   console.log(`[brief] greeting sent ok=${greeted}`);
 
   try {
@@ -987,19 +987,14 @@ async function handleClosures(): Promise<string | null> {
     const feed = data.feed ?? [];
     let msg: string;
     if ((data.sent ?? 0) > 0) {
-      msg = `✅ Sent ${data.sent} new closure alert(s) above.`;
+      msg = `Sent ${data.sent} new closure alert(s) above.`;
     } else if (feed.length === 0) {
       msg = `No closures in the feed right now.`;
     } else {
-      // English-first: the whole point of translating is readability, so
-      // lead with it and drop the boilerplate Chinese phone/agency line,
-      // it's noise here. The full original still goes out on the real
-      // Telegram alert when something actually fires.
       msg =
         `No new closures for Taipei/New Taipei/Taoyuan. ${feed.length} in the feed:\n\n` +
         feed
           .map((f) => {
-            const dot = !f.tracked ? "⚪" : f.expired ? "⏱" : "🔵";
             const status = !f.tracked
               ? "not tracked"
               : f.expired
@@ -1011,7 +1006,7 @@ async function handleClosures(): Promise<string | null> {
               ? `${escapeHtml(f.locality_en)} (${escapeHtml(f.locality)})`
               : escapeHtml(f.locality);
             const summary = escapeHtml(f.message_en || f.message);
-            return `${dot} <b>${name}</b>: ${status}\n${summary}`;
+            return `- <b>${name}</b> (${status})\n${summary}`;
           })
           .join("\n\n");
     }

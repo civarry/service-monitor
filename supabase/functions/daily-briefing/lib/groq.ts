@@ -110,7 +110,7 @@ async function writeSummary(
   const prompt =
     `You are a senior journalist writing the 7 AM ${label} section of a Taipei reader's morning briefing.\n\n` +
     `Headlines (numbered; description and any cross-outlet coverage follow):\n${bullets}${multiSourceNote}\n\n` +
-    `Write a fact-dense 3-sentence summary (roughly 70-90 words total).\n\n` +
+    `Write a fact-dense 2-sentence summary (roughly 45-65 words total).\n\n` +
     `LEAD SELECTION: open with the SINGLE most consequential story. Use this ranking:\n` +
     `  HIGH consequence: natural disasters in progress (eruptions, typhoons, earthquakes), deaths affecting many, large financial figures (NT$/PHP billions), national-security or military actions, named government officials acting on policy, large-scale protests, public-health events.\n` +
     `  LOW consequence: local crime, individual missing-persons (unless tied to a broader event), festivals, soft features, board appointments, individual scholarships, weather absent disaster.\n` +
@@ -118,10 +118,10 @@ async function writeSummary(
     `Return ONLY valid JSON, no markdown:\n` +
     `{ "summary": "..." }\n\n` +
     `Hard rules:\n` +
-    `- Exactly 3 sentences. Cover at least 3 different headlines from the list.\n` +
+    `- Exactly 2 sentences. Cover at least 2 different headlines from the list.\n` +
     `- Group related stories thematically when natural (e.g., "The Marcos administration moved on three fronts: A, B, and C"). Do NOT chain unrelated items with "Meanwhile...", "In other news...", "Also...".\n` +
     `- Use specific facts from the descriptions: dollar amounts, percentages, named people, place names, times.\n` +
-    `- Never use em dashes. Use a comma, colon, or period instead.\n` +
+    `- Never use em dashes or en dashes. Use a comma, colon, plain hyphen, or period instead.\n` +
     `- END ON A FACT. No editorial closer. BANNED phrases: "boon for", "is significant", "underscores", "highlights the importance", "reflects the country's", "speaks to", "this comes as", "remains to be seen", "a testament to", "marks a milestone", "is a positive sign".\n` +
     `- NEVER meta-narrate about the input. BANNED phrases: "details are scarce", "no other major developments", "limited information", "other headlines mention", "the rest of the news", "remaining stories".\n` +
     `- If a headline lacks a concrete fact, silently omit it rather than apologizing for the gap or inventing one.\n` +

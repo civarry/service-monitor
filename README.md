@@ -1,24 +1,29 @@
 # service-monitor
 
-Backend for [civarry.github.io](https://civarry.github.io): a Streamlit app that looks like a system status dashboard but is really a free, always-on Python process handling the portfolio's contact form, plus a set of Supabase Edge Functions and a Telegram bot for remote-controlling the site.
+Supabase backend and Telegram bot for [civarry.github.io](https://civarry.github.io): handles contact-form messages with AI-drafted replies, remote-controls portfolio content, and delivers two personal Taipei alerts (a compact 7:00 AM morning briefing and government work/school closure notices).
 
 ## What it does
 
-- **Contact form pipeline**: the portfolio site writes new messages straight to Supabase. This app polls every 10 seconds, sends a Telegram notification for each new message, drafts an AI reply with Groq, and lets me approve/edit/send it from Telegram.
-- **Daily briefing**: a Supabase Edge Function (`daily-briefing`) pulls Taipei weather and Taiwan/Philippines news from RSS feeds, clusters same-story coverage across outlets, summarizes each category with Groq, and posts a formatted digest to Telegram every morning.
-- **Article embeddings**: a companion function (`embed-articles`) embeds fresh articles with Voyage AI so the briefing can cluster same-event coverage by semantic similarity instead of just keyword overlap.
-- **Closure alerts**: a third function (`closure-alerts`) polls Taiwan's NCDR government CAP feed every 15 minutes for 停班停課 (work/school closure) notices, translates them with Groq, and pushes a Telegram alert for Taipei, New Taipei, and Taoyuan. The feed only answers east-Asian networks, so callers pin `x-region: ap-northeast-1` to run the function in Tokyo.
-- **Telegram bot commands**: `/list`, `/approve`, `/edit`, `/drafts` for managing contact-form replies; `/add`, `/remove`, `/update` for live-editing site content; `/audit` for a repo-documentation health check across my GitHub account; `/news`, `/brief` for on-demand digests; `/closures` for the current closure feed; `/nextproject`, `/announce`, `/darkmode`, `/synccommands` for other portfolio remote-control bits.
-- **Keep-alive**: a GitHub Actions cron pings the Streamlit app and writes an AI-generated one-line status back into `status.json`, which keeps both Streamlit Cloud's free tier and the Supabase project from going idle.
+- **Contact form pipeline** (`process-message`): the portfolio site writes new submissions to Supabase. A `pg_cron` job polls every 5 minutes (plus webhook support on `INSERT`), drafts a reply with Groq, and sends one Telegram message with clickable `/approve_<id>` and `/edit_<id>` actions.
+- **Morning briefing** (`daily-briefing` + `embed-articles`): triggered daily at 7:00 AM Taipei/Manila (`23:00 UTC`) via Supabase `pg_cron`. Pulls Taipei weather from Open-Meteo and Taiwan/Philippines headlines from RSS feeds, embeds fresh articles sequentially via Voyage AI (`embed-articles`), clusters multi-outlet stories, summarizes each section with Groq, and sends a single compact Telegram text digest.
+- **Closure alerts** (`closure-alerts`): triggered every 15 minutes via Supabase `pg_cron` with `x-region: ap-northeast-1` (Tokyo, required for Taiwan's NCDR network restriction). Checks the NCDR CAP feed for 停班停課 (work/school closure) notices in Taipei, New Taipei, and Taoyuan, translates new alerts with Groq, and sends a Telegram alert once per notice.
+- **Telegram bot commands** (`telegram-webhook`): `/drafts`, `/approve`, `/edit` for contact-form replies; `/add`, `/remove`, `/update`, `/list`, `/darkmode`, `/announce` for live portfolio settings; `/brief` (`/news`) and `/closures` for on-demand checks; `/audit`, `/nextproject`, and `/synccommands`.
+
+## Scheduling
+
+All recurring schedules live in Supabase `pg_cron` + `pg_net` ([20261230000000_pg_cron_schedules.sql](supabase/migrations/20261230000000_pg_cron_schedules.sql)) rather than GitHub Actions `schedule` crons so jobs fire on exact wall-clock time without multi-hour runner queue delays:
+
+- `process-pending-messages`: every 5 minutes
+- `closure-alerts`: every 15 minutes (`*/15 * * * *`, pinned to `ap-northeast-1`)
+- `daily-briefing`: daily at `0 23 * * *` (`7:00 AM` UTC+8)
+- `prune-cron-history`: daily cleanup keeping 7 days of `cron.job_run_details`
+
+GitHub Actions workflows (`daily-briefing.yml`, `closure-alerts.yml`) are kept as manual `workflow_dispatch` triggers only, alongside `lint.yml` on push and PR.
 
 ## Stack
 
-Streamlit (backend runtime, not UI), Supabase (Postgres + Edge Functions in Deno/TypeScript), Telegram Bot API, Groq (LLM summaries and reply drafts), Voyage AI (embeddings), Open-Meteo (weather), GitHub Actions (cron scheduling). All free-tier.
+Supabase (Postgres, `pg_cron`, `pg_net`, Edge Functions in Deno/TypeScript), Telegram Bot API, Groq (LLM summaries, translations, and reply drafts), Voyage AI (article embeddings), Open-Meteo (weather).
 
 ## Conventions
 
-No em dashes anywhere in the repo, including prompts: an em dash in a prompt teaches the model to answer with one, and those answers go out as contact-form replies. `scripts/no-emdash.py` checks every tracked file and runs as the `Lint` workflow on push and PR; `--fix` rewrites them locally, but a comma is a placeholder, so read the diff and pick the punctuation the sentence needs. The keep-alive job strips them from its model-written `status.json` before committing.
-
-## Why Streamlit
-
-GitHub Pages can't run server-side code. Streamlit Community Cloud gives a free always-on Python process that stays alive via scheduled GitHub Actions commits, so this app runs as a hidden backend, not for its UI.
+No em dashes anywhere in the repo, including prompts: an em dash in a prompt teaches the model to answer with one, and those answers go out as contact-form replies. `scripts/no-emdash.py` checks every tracked file and runs as the `Lint` workflow on push and PR.

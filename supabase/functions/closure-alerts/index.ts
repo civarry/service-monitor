@@ -25,7 +25,7 @@ function formatTaipeiTime(d: Date): string {
 
 function formatAlert(a: ClosureAlert, translation: Translation | null): string {
   const parts = [
-    `<b><u>⚠️ 停班停課 / CLOSURE</u></b>`,
+    `<b><u>停班停課 / CLOSURE</u></b>`,
     translation
       ? `<b>${escapeHtml(a.locality)}</b> · ${escapeHtml(translation.localityEn)}`
       : `<b>${escapeHtml(a.locality)}</b>`,
@@ -74,12 +74,18 @@ function step<T>(name: string, work: Promise<T>): Promise<T> {
   });
 }
 
+const SUPABASE_SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
+
 Deno.serve(async (req) => {
   try {
     let body: { test?: boolean } = {};
     try { body = await req.json(); } catch { /* empty body is fine */ }
 
-    const alerts = body.test
+    const isAuthorized =
+      req.headers.get("authorization") === `Bearer ${SUPABASE_SERVICE_KEY}`;
+    const isTest = Boolean(body.test && isAuthorized);
+
+    const alerts = isTest
       ? [makeTestAlert()]
       : await step("ncdr feed", fetchClosureAlerts());
     const now = new Date();

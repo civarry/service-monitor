@@ -65,7 +65,7 @@ function computeRainWindow(times: string[], probs: number[]): string {
   while (end < sorted.length - 1 && sorted[end + 1].prob >= winThresh) end++;
 
   if (end > start) {
-    return `Peak rain ${formatHour(sorted[start].hour)}–${formatHour(sorted[end].hour + 1)} · ${peak.prob}%`;
+    return `Peak rain ${formatHour(sorted[start].hour)}-${formatHour(sorted[end].hour + 1)} · ${peak.prob}%`;
   }
   return `Peak rain ${formatHour(peak.hour)} · ${peak.prob}%`;
 }

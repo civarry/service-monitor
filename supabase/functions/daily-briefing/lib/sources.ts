@@ -12,7 +12,7 @@ export interface Feed {
 // Taiwan-anchored English feed is identified.
 export const FEEDS: Feed[] = [
   { source: "Taipei Times", url: "https://www.taipeitimes.com/xml/index.rss", category: "tw-news" },
-  { source: "Inquirer", url: "https://newsinfo.inquirer.net/feed", category: "ph-news" },
+  { source: "GMA News", url: "https://data.gmanetwork.com/gno/rss/news/nation/feed.xml", category: "ph-news" },
   { source: "Philstar", url: "https://www.philstar.com/rss/headlines", category: "ph-news" },
 ];
 
