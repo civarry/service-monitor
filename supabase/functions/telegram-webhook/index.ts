@@ -53,7 +53,7 @@ function toPHTString(iso: string): string {
 
 // ---------- TELEGRAM ----------
 
-async function sendTelegram(text: string): Promise<boolean> {
+async function sendTelegramWithId(text: string): Promise<number | null> {
   try {
     const res = await fetch(
       `https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage`,
@@ -67,9 +67,58 @@ async function sendTelegram(text: string): Promise<boolean> {
         }),
       }
     );
-    return res.ok;
+    if (!res.ok) return null;
+    const data = await res.json().catch(() => null);
+    return typeof data?.result?.message_id === "number"
+      ? data.result.message_id
+      : null;
   } catch {
-    return false;
+    return null;
+  }
+}
+
+async function sendTelegram(text: string): Promise<boolean> {
+  return (await sendTelegramWithId(text)) !== null;
+}
+
+async function deleteTelegramMessage(messageId: number): Promise<void> {
+  try {
+    await fetch(
+      `https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/deleteMessage`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          chat_id: TELEGRAM_CHAT_ID,
+          message_id: messageId,
+        }),
+      }
+    );
+  } catch {
+    // Best-effort
+  }
+}
+
+async function editTelegramMessage(
+  messageId: number,
+  text: string
+): Promise<void> {
+  try {
+    await fetch(
+      `https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/editMessageText`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          chat_id: TELEGRAM_CHAT_ID,
+          message_id: messageId,
+          text,
+          parse_mode: "HTML",
+        }),
+      }
+    );
+  } catch {
+    // Best-effort
   }
 }
 
@@ -663,8 +712,16 @@ async function handleDarkmode(args: string): Promise<string | null> {
 
 async function handleBrief(): Promise<string | null> {
   console.log("[brief] handler entered");
-  const greeted = await sendTelegram("Generating briefing...");
-  console.log(`[brief] greeting sent ok=${greeted}`);
+  const statusMsgId = await sendTelegramWithId("Generating briefing...");
+  console.log(`[brief] greeting sent msgId=${statusMsgId}`);
+
+  const reportFailure = async (html: string): Promise<void> => {
+    if (statusMsgId !== null) {
+      await editTelegramMessage(statusMsgId, html);
+    } else {
+      await sendTelegram(html);
+    }
+  };
 
   try {
     const url = `${SUPABASE_URL}/functions/v1/daily-briefing`;
@@ -676,24 +733,46 @@ async function handleBrief(): Promise<string | null> {
         "Content-Type": "application/json",
       },
       body: JSON.stringify({ force: true }),
+      signal: AbortSignal.timeout(90000),
     });
     console.log(`[brief] response ${res.status}`);
 
     if (!res.ok) {
       const body = await res.text().catch(() => "");
       console.log(`[brief] error body: ${body.slice(0, 300)}`);
-      await sendTelegram(
+      await reportFailure(
         `<b>Brief failed:</b> ${res.status}\n${escapeHtml(body.slice(0, 500))}`
       );
       return null;
     }
+
     const data = await res.json().catch(() => null);
-    console.log(`[brief] success ${JSON.stringify(data)}`);
-    return `Brief on-demand: ${(data && data.article_count) ?? 0} articles`;
+    console.log(`[brief] response json ${JSON.stringify(data)}`);
+
+    if (!data || data.error || data.skipped || data.sent === false) {
+      let reason = "invalid response from daily-briefing";
+      if (data?.error) {
+        reason = String(data.error);
+      } else if (data?.skipped) {
+        reason = data.already_sent_at
+          ? `already sent today (${data.already_sent_at})`
+          : "already sent today";
+      } else if (data?.sent === false) {
+        reason = "Telegram delivery failed";
+      }
+      await reportFailure(`<b>Brief failed:</b> ${escapeHtml(reason)}`);
+      return null;
+    }
+
+    if (data.sent === true && statusMsgId !== null) {
+      await deleteTelegramMessage(statusMsgId);
+    }
+
+    return `Brief on-demand: ${data.article_count ?? 0} articles`;
   } catch (err) {
     const errorMsg = err instanceof Error ? err.message : String(err);
     console.error(`[brief] exception: ${errorMsg}`);
-    await sendTelegram(`<b>Brief error:</b> ${escapeHtml(errorMsg)}`);
+    await reportFailure(`<b>Brief failed:</b> ${escapeHtml(errorMsg)}`);
     return null;
   }
 }

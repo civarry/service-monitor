@@ -143,7 +143,7 @@ function cosine(a: number[], b: number[]): number {
   return dot / (Math.sqrt(na) * Math.sqrt(nb));
 }
 
-const CLUSTER_COSINE_THRESHOLD = 0.80;
+const CLUSTER_COSINE_THRESHOLD = 0.93;
 const CLUSTER_JACCARD_THRESHOLD = 0.4;
 
 interface Cluster {
@@ -206,6 +206,9 @@ function pickTopClusters(
       isTaiwanAnchored(`${r.title} ${r.description || ""}`)
     );
   }
+  if (category === "ph-news") {
+    inCategory = inCategory.filter((r) => !/\/world\//i.test(r.url));
+  }
   return clusterArticles(inCategory).slice(0, n);
 }
 
@@ -236,7 +239,8 @@ function formatSection(
     .map((c, i) => {
       const it = c.rep;
       const text = escapeHtml(labelFor(it, digest.labels[i]));
-      const multi = c.members.length >= 2 ? ` <i>(${c.members.length} sources)</i>` : "";
+      const distinctSources = new Set(c.members.map((m) => m.source)).size;
+      const multi = distinctSources >= 2 ? ` <i>(${distinctSources} sources)</i>` : "";
       return `- <a href="${escapeHtml(it.url)}">${text}</a>${multi}`;
     })
     .join("\n");
