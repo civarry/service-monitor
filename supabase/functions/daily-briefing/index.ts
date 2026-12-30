@@ -10,7 +10,7 @@ import {
   ArticleRow,
   ArticleWithId,
 } from "./lib/db.ts";
-import { digestCategory, CategoryDigest } from "./lib/gemini.ts";
+import { digestSections, CategoryDigest } from "./lib/gemini.ts";
 import { sendTelegram, escapeHtml } from "./lib/telegram.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
@@ -273,16 +273,23 @@ async function composeDigest(
 
   const showTwPh = twPhClusters.length >= TW_PH_MIN_CLUSTERS;
 
-  const [twDigest, phDigest, twPhDigest] = await Promise.all([
-    digestCategory("Taiwan", twClusters.map(clusterForDigest)),
-    digestCategory("Philippines", phClusters.map(clusterForDigest)),
-    showTwPh
-      ? digestCategory(
-          "Taiwan and Philippines relations / overseas Filipino",
-          twPhClusters.map(clusterForDigest)
-        )
-      : Promise.resolve<CategoryDigest>({ summary: null, labels: [] }),
-  ]);
+  const sectionInputs = [
+    { key: "tw", label: "Taiwan", articles: twClusters.map(clusterForDigest) },
+    { key: "ph", label: "Philippines", articles: phClusters.map(clusterForDigest) },
+  ];
+  if (showTwPh) {
+    sectionInputs.push({
+      key: "tw-ph",
+      label: "Taiwan and Philippines relations / overseas Filipino",
+      articles: twPhClusters.map(clusterForDigest),
+    });
+  }
+
+  const digests = await digestSections(sectionInputs);
+  const emptyDigest: CategoryDigest = { summary: null, labels: [] };
+  const twDigest = digests["tw"] ?? emptyDigest;
+  const phDigest = digests["ph"] ?? emptyDigest;
+  const twPhDigest = digests["tw-ph"] ?? emptyDigest;
 
   const sections: string[] = [
     [
