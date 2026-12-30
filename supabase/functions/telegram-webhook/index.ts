@@ -844,8 +844,8 @@ async function analyzeRepoGraph(): Promise<GapAnalysis> {
 }
 
 async function generateNextProjectIdea(analysis: GapAnalysis): Promise<string | null> {
-  const groqKey = Deno.env.get("GROQ_API_KEY");
-  if (!groqKey) return null;
+  const geminiKey = Deno.env.get("GEMINI_API_KEY");
+  if (!geminiKey) return null;
   try {
     const clusterLines = analysis.clusters
       .map((c, i) => `${i + 1}. [${c.lang}] ${c.blurbs.join("; ")}`)
@@ -883,23 +883,37 @@ async function generateNextProjectIdea(analysis: GapAnalysis): Promise<string | 
       "will show up>\n" +
       "Why: <why this particular gap is the one worth filling now>";
 
-    const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${groqKey}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        model: "openai/gpt-oss-120b",
-        messages: [{ role: "user", content: prompt }],
-        max_tokens: 2500,
-        temperature: 0.9,
-        reasoning_effort: "medium",
-      }),
-    });
+    const res = await fetch(
+      "https://generativelanguage.googleapis.com/v1beta/models/gemini-helium:generateContent",
+      {
+        method: "POST",
+        headers: {
+          "x-goog-api-key": geminiKey,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: prompt }] }],
+          generationConfig: {
+            maxOutputTokens: 2500,
+            temperature: 0.9,
+            thinkingConfig: { thinkingLevel: "high" },
+          },
+        }),
+        signal: AbortSignal.timeout(30000),
+      }
+    );
     if (!res.ok) return null;
     const data = await res.json();
-    return data.choices?.[0]?.message?.content?.trim() || null;
+    const parts = (data.candidates?.[0]?.content?.parts || []) as Array<{
+      text?: string;
+      thought?: boolean;
+    }>;
+    const idea = parts
+      .filter((p) => !p.thought && typeof p.text === "string")
+      .map((p) => p.text!)
+      .join("")
+      .trim();
+    return idea || null;
   } catch {
     return null;
   }

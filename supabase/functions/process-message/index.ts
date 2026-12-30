@@ -6,10 +6,8 @@ const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const SUPABASE_SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 const TELEGRAM_BOT_TOKEN = Deno.env.get("TELEGRAM_BOT_TOKEN")!;
 const TELEGRAM_CHAT_ID = Deno.env.get("TELEGRAM_CHAT_ID")!;
-const GROQ_API_KEY = Deno.env.get("GROQ_API_KEY")!;
-// Groq retired llama-3.1-8b-instant. Reasoning tokens count against
-// max_tokens on gpt-oss, so the budget below covers reasoning + reply.
-const GROQ_MODEL = "openai/gpt-oss-20b";
+const GEMINI_API_KEY = Deno.env.get("GEMINI_API_KEY")!;
+const GEMINI_MODEL = "gemini-helium";
 
 const HEADERS: Record<string, string> = {
   apikey: SUPABASE_SERVICE_KEY,
@@ -117,7 +115,7 @@ async function saveLogEntry(
   }
 }
 
-// ---------- GROQ AI ----------
+// ---------- GEMINI AI ----------
 
 const CJ_KNOWLEDGE = `
 ABOUT:
@@ -193,26 +191,36 @@ async function generateReplyDraft(
       `Write ONLY the reply text, nothing else.`;
 
     const res = await fetch(
-      "https://api.groq.com/openai/v1/chat/completions",
+      `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`,
       {
         method: "POST",
         headers: {
-          Authorization: `Bearer ${GROQ_API_KEY}`,
+          "x-goog-api-key": GEMINI_API_KEY,
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
-          model: GROQ_MODEL,
-          messages: [{ role: "user", content: prompt }],
-          max_tokens: 1500,
-          temperature: 0.7,
-          reasoning_effort: "low",
+          contents: [{ parts: [{ text: prompt }] }],
+          generationConfig: {
+            maxOutputTokens: 1500,
+            temperature: 0.5,
+            thinkingConfig: { thinkingLevel: "low" },
+          },
         }),
-        signal: AbortSignal.timeout(15000),
+        signal: AbortSignal.timeout(20000),
       }
     );
     if (!res.ok) return null;
     const data = await res.json();
-    return data.choices?.[0]?.message?.content?.trim() || null;
+    const parts = (data.candidates?.[0]?.content?.parts || []) as Array<{
+      text?: string;
+      thought?: boolean;
+    }>;
+    const reply = parts
+      .filter((p) => !p.thought && typeof p.text === "string")
+      .map((p) => p.text!)
+      .join("")
+      .trim();
+    return reply || null;
   } catch {
     return null;
   }

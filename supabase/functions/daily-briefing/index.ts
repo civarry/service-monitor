@@ -10,7 +10,7 @@ import {
   ArticleRow,
   ArticleWithId,
 } from "./lib/db.ts";
-import { digestCategory, CategoryDigest } from "./lib/groq.ts";
+import { digestCategory, CategoryDigest } from "./lib/gemini.ts";
 import { sendTelegram, escapeHtml } from "./lib/telegram.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;

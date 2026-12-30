@@ -1,26 +1,17 @@
-const GROQ_API_KEY = Deno.env.get("GROQ_API_KEY")!;
-// Groq retired the Llama 3.x line; these are the current replacements. Both are
-// reasoning models, so reasoning tokens are billed against max_tokens, so the
-// budgets below are sized for reasoning + output, not output alone.
-const FAST_MODEL = "openai/gpt-oss-20b";
-const SMART_MODEL = "openai/gpt-oss-120b";
+const GEMINI_API_KEY = Deno.env.get("GEMINI_API_KEY")!;
+const GEMINI_MODEL = "gemini-helium";
 
-// Skip prose synthesis below this threshold, which is too thin to summarize without
-// hallucinating filler or meta-narrating about gaps. Bullets alone suffice.
 const MIN_ARTICLES_FOR_SUMMARY = 3;
 
 export interface SummarizableArticle {
   title: string;
   description?: string;
-  // When this article represents a cluster of multi-source coverage of the
-  // same event, additional_coverage carries the OTHER outlets' descriptions
-  // so the LLM can synthesize across them.
   additional_coverage?: Array<{ source: string; description?: string }>;
 }
 
 export interface CategoryDigest {
   summary: string | null;
-  labels: string[]; // same order/length as input articles
+  labels: string[];
 }
 
 function bulletList(articles: SummarizableArticle[]): string {
@@ -41,33 +32,50 @@ function bulletList(articles: SummarizableArticle[]): string {
     .join("\n");
 }
 
-async function groqJSON(
-  model: string,
+function extractGeminiText(data: Record<string, unknown>): string {
+  const candidates = data.candidates as
+    | Array<{ content?: { parts?: Array<{ text?: string; thought?: boolean }> } }>
+    | undefined;
+  const parts = candidates?.[0]?.content?.parts || [];
+  return parts
+    .filter((p) => !p.thought && typeof p.text === "string")
+    .map((p) => p.text!)
+    .join("")
+    .trim();
+}
+
+async function geminiJSON(
   prompt: string,
-  maxTokens: number,
-  reasoningEffort: "low" | "medium" = "low"
+  responseSchema: Record<string, unknown>,
+  maxOutputTokens: number,
+  thinkingLevel: "minimal" | "low" | "medium" = "low"
 ): Promise<Record<string, unknown> | null> {
   try {
-    const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${GROQ_API_KEY}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        model,
-        messages: [{ role: "user", content: prompt }],
-        max_tokens: maxTokens,
-        temperature: 0.2,
-        reasoning_effort: reasoningEffort,
-        response_format: { type: "json_object" },
-      }),
-      signal: AbortSignal.timeout(20000),
-    });
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`,
+      {
+        method: "POST",
+        headers: {
+          "x-goog-api-key": GEMINI_API_KEY,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: prompt }] }],
+          generationConfig: {
+            temperature: 0.2,
+            maxOutputTokens,
+            responseMimeType: "application/json",
+            responseSchema,
+            thinkingConfig: { thinkingLevel },
+          },
+        }),
+        signal: AbortSignal.timeout(25000),
+      }
+    );
     if (!res.ok) return null;
-    const data = await res.json();
-    const content = data.choices?.[0]?.message?.content || "";
-    return JSON.parse(content);
+    const data = (await res.json()) as Record<string, unknown>;
+    const content = extractGeminiText(data);
+    return content ? JSON.parse(content) : null;
   } catch {
     return null;
   }
@@ -79,14 +87,23 @@ async function generateLabels(
   const bullets = bulletList(articles);
   const prompt =
     `Headlines:\n${bullets}\n\n` +
-    `Return ONLY valid JSON, no markdown:\n` +
-    `{ "labels": ["3-5 word noun phrase for #1", "for #2", ...] }\n\n` +
-    `Rules:\n` +
+    `Return JSON with a "labels" array of concise 3-5 word noun phrases:\n` +
     `- One label per headline, 3-5 words, noun phrase.\n` +
     `- No trailing punctuation, no quotes, no hashtags.\n` +
     `- Same count and order as headlines above.`;
 
-  const parsed = await groqJSON(FAST_MODEL, prompt, 1500);
+  const schema = {
+    type: "OBJECT",
+    properties: {
+      labels: {
+        type: "ARRAY",
+        items: { type: "STRING" },
+      },
+    },
+    required: ["labels"],
+  };
+
+  const parsed = await geminiJSON(prompt, schema, 1500, "low");
   return Array.isArray(parsed?.labels)
     ? (parsed!.labels as unknown[])
         .map((l) => String(l).trim())
@@ -115,8 +132,6 @@ async function writeSummary(
     `  HIGH consequence: natural disasters in progress (eruptions, typhoons, earthquakes), deaths affecting many, large financial figures (NT$/PHP billions), national-security or military actions, named government officials acting on policy, large-scale protests, public-health events.\n` +
     `  LOW consequence: local crime, individual missing-persons (unless tied to a broader event), festivals, soft features, board appointments, individual scholarships, weather absent disaster.\n` +
     `If multiple HIGH items exist, prefer the one with the most concrete numeric/named detail in its description. Stories covered by multiple outlets are a soft signal of importance, so break ties in their favor.\n\n` +
-    `Return ONLY valid JSON, no markdown:\n` +
-    `{ "summary": "..." }\n\n` +
     `Hard rules:\n` +
     `- Exactly 2 sentences. Cover at least 2 different headlines from the list.\n` +
     `- Group related stories thematically when natural (e.g., "The Marcos administration moved on three fronts: A, B, and C"). Do NOT chain unrelated items with "Meanwhile...", "In other news...", "Also...".\n` +
@@ -127,7 +142,15 @@ async function writeSummary(
     `- If a headline lacks a concrete fact, silently omit it rather than apologizing for the gap or inventing one.\n` +
     `- No preamble like "Today's news...". No hashtags, no emoji.`;
 
-  const parsed = await groqJSON(SMART_MODEL, prompt, 2500, "medium");
+  const schema = {
+    type: "OBJECT",
+    properties: {
+      summary: { type: "STRING" },
+    },
+    required: ["summary"],
+  };
+
+  const parsed = await geminiJSON(prompt, schema, 2500, "medium");
   return typeof parsed?.summary === "string" ? parsed.summary.trim() : null;
 }
 
@@ -138,14 +161,11 @@ export async function digestCategory(
   if (articles.length === 0) return { summary: null, labels: [] };
   const limited = articles.slice(0, 5);
 
-  // Thin section: only labels, no synthesis. The section() renderer handles
-  // a null summary by emitting just the header + bullets.
   if (limited.length < MIN_ARTICLES_FOR_SUMMARY) {
     const labels = await generateLabels(limited);
     return { summary: null, labels };
   }
 
-  // Labels (8B, cheap) and summary (70B, smart, picks own lead) in parallel.
   const [labels, summary] = await Promise.all([
     generateLabels(limited),
     writeSummary(label, limited),

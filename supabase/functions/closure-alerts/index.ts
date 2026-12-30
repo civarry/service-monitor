@@ -2,7 +2,7 @@ import "@supabase/functions-js/edge-runtime.d.ts";
 import { fetchClosureAlerts, ClosureAlert } from "./lib/ncdr.ts";
 import { fetchSeenIds, markSeen } from "./lib/db.ts";
 import { sendTelegram, escapeHtml } from "./lib/telegram.ts";
-import { translateAlert, Translation } from "./lib/groq.ts";
+import { translateAlert, Translation } from "./lib/gemini.ts";
 
 // Only these cities trigger a Telegram alert. Match is by prefix so e.g.
 // "桃園市復興區" (a district within Taoyuan) still matches "桃園市".

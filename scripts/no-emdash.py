@@ -3,7 +3,7 @@
 
 An em dash is one of the clearest tells that a line of text was written by a
 model and never reread, so this repo does not ship them. The rule covers the
-Groq prompts too: an em dash in a prompt teaches the model to answer with one,
+LLM prompts too: an em dash in a prompt teaches the model to answer with one,
 and those answers go out to real people as contact-form replies.
 
 Usage:
